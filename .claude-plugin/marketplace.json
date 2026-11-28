@@ -10,8 +10,8 @@
       "name": "opencode-council",
       "source": "./",
       "dependencies": ["apana@apana-private"],
-      "description": "OpenCode via HTTP API + a cross-CLI council (OpenCode & Claude Code sessions) with explicit roster, no-assumptions questions and unanimous consensus.",
-      "version": "0.20.0",
+      "description": "OpenCode via HTTP API + a cross-CLI council (OpenCode & Claude Code sessions) with an explicit roster, evidence-first clarification and unanimous consensus.",
+      "version": "0.21.0",
       "category": "productivity",
       "keywords": ["opencode", "council", "multi-agent", "consensus"]
     }

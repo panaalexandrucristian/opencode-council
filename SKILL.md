@@ -262,24 +262,17 @@ outcomes, each member's context bar and handoffs, every post and vote, the pendi
 command). Start it in the background and give the user the URL; "stopped" on the status chip means no `council.sh start|resume`
 process names the run directory as an absolute `--run-dir` path (a heuristic). Offline tests: `python3 scripts/ui/test_ui.py`.
 
-**Exit 4 — no assumptions.** Members must list every choice the task leaves open with what settles
-it (`task` / `dir` / `user` answer / `ask`); anything not settled by the task, the working directory
-or an earlier answer is turned into a question by the orchestrator, even if the member tried to
-propose a default (tested: for "a script that prints a greeting" the council asks for the exact text,
-language, shell and permissions instead of picking them). Read `D/questions.json`
-(`[{id, member, question}]`), ask the user (AskUserQuestion, one question per item, verbatim — do not
-answer on the user's behalf), write `answers.json` as `{"<id>": "<answer>"}` covering every id (or
-`--answer TEXT` for one answer to all), and `resume`. The answers are relayed verbatim to every member
-and the round is re-run without consuming the round budget.
-Round 1 clarifies first, in the style of the [grilling skill](https://github.com/mattpocock/skills/blob/main/skills/productivity/grilling/SKILL.md):
-each member maps the task as a decision tree, settles every *fact* from the working directory itself (facts are never
-asked), and asks the whole *frontier* — every open decision whose prerequisites are already settled — in one post,
-numbered, with options and a recommended answer (`Q1 — <title>: <question and options>. Recommended: <answer> (<why>)`).
-A question that depends on one still open waits for the next stop; a member proposes only when its frontier is empty.
-After the answers it recomputes the frontier and asks only what those answers opened; in later rounds a member asks
-only about a choice that an answer or another member's post opened. When you put the questions to the user, offer a
-member's recommended answer as the first option, marked (Recommended). (Measured before this rule: 21 of 22 question
-rounds were round 1, but a re-run round 1 often found new questions — one task stopped 4 times.)
+**Exit 4 — a blocker needs the user.** Members investigate questions and assumptions using the task, prior answers,
+code, tests and docs. They choose reversible implementation details the task leaves to them and give the reason.
+They ask only when an essential fact cannot be verified, or the task requires the user's decision or approval.
+A proposal with an item still marked `ask` becomes a question. Members group independent blockers and suggest
+options and a recommendation when useful. Completed answers and plans contain no pending questions or unverified
+assumptions they depend on.
+
+Read `D/questions.json` (`[{id, member, question}]`), ask the user (AskUserQuestion, one question per item, verbatim),
+and put the member's recommended answer first when supplied. Write `answers.json` as `{"<id>": "<answer>"}`
+covering every id (or `--answer TEXT` for one answer to all), then `resume`. The answers are relayed verbatim and
+the round is re-run without consuming the round budget.
 
 **Scope — HARD rule.** The council rules start with a scope rule that overrides the others: members read, analyse,
 ask and propose only what the current task needs — no review of unrelated code, no wider task, no extra features,

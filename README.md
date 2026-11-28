@@ -163,7 +163,7 @@ How it works:
 - **Exact same-prompt references.** Voting prompts de-duplicate only identical candidate/proposal text against a complete, uniquely anchored peer post in that prompt. Byte-for-byte reconstruction checks and full-text fallback protect identity; stored posts and voting state stay authoritative. Every substitution is logged.
 - **Unanimous consensus.** Round 1 = proposals; then a rotating proposer's position is the frozen candidate and everyone votes `agree` / `disagree` (with a complete revised proposal). All `agree` = consensus. `max_rounds` reached = `unresolved` (exit 5), dissent preserved — never a forced verdict.
 - **Build tasks.** Consensus on a plan → the single `executor` implements it → the council ratifies the report + diff (fix rounds if needed).
-- **No assumptions.** Each member must list every choice the task leaves open and what settles it (`task` / `dir` / `user` / `ask`). Anything not settled by the task, the working directory or an earlier answer becomes a question for the user: the run pauses (exit 4, `questions.json`), you answer, `resume` re-runs the round.
+- **Investigate before asking.** Members check the task, prior answers, code, tests and docs for evidence. They resolve reversible implementation details the task leaves to them. Only an essential missing fact or a decision or approval required from the user pauses the run (exit 4, `questions.json`); after you answer, `resume` re-runs the round.
 - **Context handover.** By default, when a member uses more than 200,000 context tokens, Apana's `make_context.py` compacts the transcript before the member's next step, even if the session has made only one call. A fresh session reads the resulting `HANDOFF.md` first. Set `handover_at` for the council or for a member to override the default. Use a fraction of the model's context window or an absolute token count; use a lower value for a model with a smaller context window.
 - **Transcript.** `D/transcript.md`: roster, per-member tokens/context/cost/generations, every post by task and round, outcomes, Q&A, log.
 - **Visible truncation.** Diffs retain their 20000-byte cap; truncated output ends with the cap and the working directory to inspect.
@@ -246,6 +246,13 @@ Exit codes: `0` all tasks reached consensus · `1` config error · `2` a member 
 
 ## Release notes
 
+- **0.21.0** — council members check the available evidence before asking and handle reversible details the task
+  leaves to them. They pause only for an essential missing fact or a decision or approval required from the user.
+  In a 12-case paired pilot, unnecessary stops fell from four to zero and all four real blockers still paused.
+  With telemetry enabled, OpenCode member collection reuses the message page from a successful result for token
+  accounting, falling back to a separate fetch when the page is unavailable. The replay preserved replies and
+  counters while reducing HTTP requests from 10 to 8.
+  Verification: 1,920 offline checks across 38 suites and 7 live integration scenarios.
 - **0.20.0** — rename the skill from `opencode` to `conncil` to avoid a name collision in OpenCode.
   `oc.sh wait` now accepts several session IDs with a single deadline. In OpenCode, delegate new
   tasks through `subagent`; `oc.sh new` and `oc.sh run` return exit 4 there. Councils still create

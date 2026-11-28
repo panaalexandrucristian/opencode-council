@@ -103,6 +103,18 @@ result_tests() (
   ev="$scratch/channel"; rm -f "$ev"
   (mktemp() { return 1; }; check 0 'result channel: no private page file: the ordinary pipeline, nothing published' '' same 1) || exit 1
   check 0 'result channel: after a mktemp failure no channel exists' $'absent\n0' chan
+  page_file="$scratch/shared-page"; : >"$page_file"; body=$(response succeeded reply)
+  OC_RESULT_EVIDENCE="$ev" COUNCIL_RESULT_PAGE="$page_file" check 0 'shared page: successful result keeps its reply' reply show_result ses_fixture
+  printf '%s' "$body" >"$scratch/expected-page"
+  check 0 'shared page: the exact fetched page was published' '' cmp "$scratch/expected-page" "$page_file"
+  : >"$page_file"; api_rc=1
+  OC_RESULT_EVIDENCE="$ev" COUNCIL_RESULT_PAGE="$page_file" check 1 'shared page: failed fetch keeps the reply and failure status' reply show_result ses_fixture
+  check 0 'shared page: a failed fetch does not publish its page' '' test ! -s "$page_file"
+  api_rc=0; body=$(response failed reply)
+  OC_RESULT_EVIDENCE="$ev" COUNCIL_RESULT_PAGE="$page_file" check 1 'shared page: failed outcome keeps the reply and failure status' '[outcome] failed' show_result ses_fixture
+  check 0 'shared page: a failed outcome does not publish its page' '' test ! -s "$page_file"
+  body=$(response succeeded reply)
+  OC_RESULT_EVIDENCE="$ev" COUNCIL_RESULT_PAGE="$scratch/no-such-dir/page" check 0 'shared page: a failed publish does not fail the result' reply show_result ses_fixture
 )
 cli_tests() (
   load oc.sh; resolve() { :; }; send_prompt() { :; }; create_session() { echo ses_fixture; }
@@ -659,17 +671,25 @@ SH
           members:[{id:"A",kind:"claude",mode:"read",fresh:false},{id:"B",kind:"claude",mode:"edit",fresh:false}],last_votes:[]}' >"$ST"
   EXEC=B; MAXR=4; CODEMAP=0
   local t='{"id":"t1","text":"fixture task","execute":true}'
-  check 0 'scope: round 1 asks the whole frontier, numbered, with a recommended answer' 'Clarify first (grilling).' prompt_round1 0 "$t" 1
+  check 0 'round 1 investigates questions and assumptions independently' 'investigate your questions and assumptions using the task, prior answers, code, tests and docs' prompt_round1 0 "$t" 1
+  check 0 'round 1 proposes a complete plan when nothing essential is blocked' 'with your complete plan and no pending questions or unverified assumptions' prompt_round1 0 "$t" 1
+  check 0 'round 1 accepts a nonblocking implementation decision without a question' '"open": [], "proposal": "<your complete plan with evidence for key facts>", "questions": []' prompt_round1 0 "$t" 1
+  check 0 'round 1 asks only about blockers after using previous answers' 'On resume, use the answers already supplied and ask only about blockers that remain.' prompt_round1 0 "$t" 1
   check 0 'scope: the round-1 question example carries a recommendation' 'Recommended: <answer> (<why>)' prompt_round1 0 "$t" 1
-  check 0 'scope: later rounds ask only what new information opened' 'Vote "question" only for a choice that new information' prompt_roundN_full 0 "$t" 2
+  check 0 'later rounds propose a verified revision when they can resolve it themselves' 'Vote "disagree" with a verified revision if you can resolve it yourself.' prompt_roundN_full 0 "$t" 2
   check 0 'scope: later rounds judge the candidate only against the task' 'Judge the candidate only against the task (HARD RULE — scope)' prompt_roundN_full 0 "$t" 2
   check 0 'scope: ratification checks only the plan and the task' 'Check only what the plan and the task cover (HARD RULE — scope)' prompt_ratify 0 "$t" 1
   check 0 'scope: the first-contact rules carry the HARD scope rule' 'HARD RULE — scope (overrides everything below)' rules_text 1
+  check 0 'first-contact rules require independent investigation and evidence' 'Turn each question or assumption you need to resolve into a check' rules_text 1
+  check 0 'first-contact rules reserve a user decision or approval for the user' 'when the task requires their decision or approval' rules_text 1
+  for prompt in prompt_exec prompt_ratify prompt_fix; do
+    check 0 "$prompt asks only for an essential fact or a required user decision" 'an essential fact you cannot verify or a decision or approval required from the user' "$prompt" 0 "$t" 1
+  done
   # c9: the lines the baseline helpers patch into older commits are exactly the current lines
   local b97="$RUN/base-97f4c70.sh" bd6="$RUN/base-d62a356.sh"
   git -C "$HERE/.." show 97f4c70:scripts/council.sh >"$b97" && approve_opencode_auto "$b97" && approve_scope_prompts "$b97" && approve_parallel_handover "$b97" && approve_compact_handover "$b97" && approve_caveman_council "$b97" || exit 1
   same_line() { [ "$(grep -cF -- "$2" "$1")" = 1 ] && [ "$(grep -cF -- "$2" "$HERE/council.sh")" = 1 ] && [ "$(grep -F -- "$2" "$1")" = "$(grep -F -- "$2" "$HERE/council.sh")" ]; }
-  for key in 'HARD RULE — scope (overrides' 'Clarify first (grilling).' 'Recommended: <answer> (<why>)' 'Vote "question" only for a choice' 'Judge the candidate only against the task' 'Check only what the plan and the task cover' \
+  for key in 'HARD RULE — scope (overrides' 'Recommended: <answer> (<why>)' 'Judge the candidate only against the task' 'Check only what the plan and the task cover' \
              'else {permission_mode:(if .mode=="edit" then "acceptEdits" else "plan" end)} end) ]' '--no-wait --auto >/dev/null' '--timeout "$TIMEOUT" --auto >/dev/null' '{permission_mode:$pm, agent:null}' \
              'for i in $idxs; do needs_handover $i && ho="$ho $i"; done' 'for i in $ho; do handover_launch $i; done' '*" $i "*) ;; *) launch_member $i || return 1 ;; esac; done' \
              'HANDOFF_PY="${COUNCIL_HANDOFF_SCRIPT:-}"' 'if [ "$(mget $i handover_kind)" = compact ]; then' \
@@ -684,7 +704,7 @@ SH
   check 0 'baseline 97f4c70 patched: oc.sh new carries --auto as in the current code' '' sh -c 'grep -q -- "--agent \"\$(mget \$i agent)\" --auto" "$1" && grep -q -- "--agent \"\$(mget \$i agent)\" --auto" "$2"' _ "$b97" "$HERE/council.sh"
   if git -C "$HERE/.." rev-parse --verify -q d62a356 >/dev/null 2>&1; then
     git -C "$HERE/.." show d62a356:scripts/council.sh >"$bd6" && approve_scope_prompts "$bd6" || exit 1
-    for key in 'HARD RULE — scope (overrides' 'Clarify first (grilling).' 'Recommended: <answer> (<why>)' 'Vote "question" only for a choice' 'Judge the candidate only against the task' 'Check only what the plan and the task cover'; do
+    for key in 'HARD RULE — scope (overrides' 'Recommended: <answer> (<why>)' 'Judge the candidate only against the task' 'Check only what the plan and the task cover'; do
       check 0 "baseline d62a356 patched line equals the current line: $key" '' same_line "$bd6" "$key"
     done
   fi
@@ -888,11 +908,11 @@ codemap_pipeline_tests() (
 # recovered from the immutable pre-change commit d62a356 with exactly the fixture built here (the
 # only environment-dependent text, the scratch path, is normalised away). They cover the COMPLETE
 # execution / ratification / fix prompt as delivered to a FRESH session — i.e. including the
-# rules block and the predecessor-handover framing — with the map enabled and disabled. Since 0.14.0 the baseline is
-# d62a356 with the HARD scope rule and the one-stop question wording applied (approve_scope_prompts), nothing else.
-BASELINE_EXEC=b538376b9f19546e43d8b65f0a2f6d8246bff726156c39a36e41e6d4146d06b8
-BASELINE_RATIFY=47456414ee463bbb04d20f3fff5fab523d2d4e827c3b420c3a090c65e03a9cf5
-BASELINE_FIX=076389a8672add955a459a056b448dfdc42a0cd208b6f7ed48dbeae152253fb6
+# rules block and the predecessor-handover framing — with the map enabled and disabled. The baseline is d62a356
+# with the approved changes to the member instructions, and nothing else.
+BASELINE_EXEC=255b0dc48d83bbbc86e208c624315d26d68c9bbc02b489315d034b417415ebb9
+BASELINE_RATIFY=0e3d2a8efbf9c01cde7ce8ad74bfbf11e4b8b321fd37b7a568be96b7874fb632
+BASELINE_FIX=18f46dab88af6661735e6a2197bdf380024f37924d30fb5b190957717a7aa209
 prompt_baseline_digests() (  # map(0|1) -> "<tag> <sha256>" per non-deliberation delivery
   local map=$1 base="$scratch/baseline-$1"
   load council.sh
@@ -950,14 +970,14 @@ codemap_baseline_tests() (
   # the same fixture, regenerated from the immutable commit itself, must produce those digests
   if git -C "$HERE/.." rev-parse --verify -q d62a356 >/dev/null 2>&1; then
     git -C "$HERE/.." show d62a356:scripts/council.sh >"$scratch/d62a356-council.sh"
-    approve_scope_prompts "$scratch/d62a356-council.sh" || exit 1
+    approve_scope_prompts "$scratch/d62a356-council.sh" && approve_member_prompt_changes "$scratch/d62a356-council.sh" || exit 1
     cp "$HERE/oc.sh" "$scratch/oc.sh"; ln -sfn "$HERE/ptools" "$scratch/ptools"
     local recovered
     recovered=$( HERE_OVERRIDE=1; load() { eval "$(sed '/^# .* commands /,$d' "$scratch/d62a356-council.sh")"; }
                  prompt_baseline_digests 0 )
-    check 0 'the embedded digests really are the pre-change d62a356 bytes (+ scope prompts)' "$BASELINE_EXEC" digest "$recovered" exec
-    check 0 'the embedded ratification digest is d62a356 (+ scope prompts)' "$BASELINE_RATIFY" digest "$recovered" x1
-    check 0 'the embedded fix digest is d62a356 (+ scope prompts)' "$BASELINE_FIX" digest "$recovered" fix1
+    check 0 'the embedded execution digest is d62a356 with approved prompt changes' "$BASELINE_EXEC" digest "$recovered" exec
+    check 0 'the embedded ratification digest is d62a356 with approved prompt changes' "$BASELINE_RATIFY" digest "$recovered" x1
+    check 0 'the embedded fix digest is d62a356 with approved prompt changes' "$BASELINE_FIX" digest "$recovered" fix1
   else
     echo "PASS (skipped) d62a356 is not present in this clone; the embedded digests stand alone"
     echo x >>"$scratch/passed"
@@ -1297,7 +1317,7 @@ map_prepass_lifecycle_tests() (
     prompt_fix 0 "$t" 2 >"$dest/fix"
   )
   git show 97f4c70:scripts/council.sh >"$scratch/baseline-council.sh" || exit 1
-  approve_scope_prompts "$scratch/baseline-council.sh" || exit 1
+  approve_scope_prompts "$scratch/baseline-council.sh" && approve_member_prompt_changes "$scratch/baseline-council.sh" || exit 1
   for map_choice in false omitted; do
     mkdir -p "$scratch/baseline-prompts-$map_choice" "$scratch/current-prompts-$map_choice"
     baseline_prompt_fixture "$scratch/baseline-council.sh" "$scratch/baseline-prompts-$map_choice" "$map_choice"
@@ -2054,6 +2074,38 @@ for old, new in [
 open(p, "w", encoding="utf-8").write(s)
 PY
 }
+approve_member_prompt_changes() {  # allow only the changed member instruction lines in historical comparisons
+  python3 - "$1" "$HERE/council.sh" <<'PY'
+from pathlib import Path
+import sys
+
+baseline, current = map(Path, sys.argv[1:])
+old_lines, new_lines = (path.read_text(encoding="utf-8").splitlines(keepends=True) for path in (baseline, current))
+
+def find_line(lines, prefix):
+    matches = [i for i, line in enumerate(lines) if line.startswith(prefix)]
+    if len(matches) != 1:
+        sys.exit(f"approve_member_prompt_changes: expected one line starting with {prefix!r}")
+    return matches[0]
+
+for old, new in (
+    ("1. NEVER assume.", "1. Investigate before asking."),
+    ("Your job this round: (1) list ", "Your job this round: investigate "),
+    ("Clarify first (grilling).", 'Vote "question" only if an essential fact'),
+    ('{"vote": "propose", "open": [', '{"vote": "propose", "open": ['),
+    ("Candidate for this round", "Candidate for this round"),
+    ('- Vote "question" only for a choice', '- Vote "question" only for a blocker'),
+    ("You are the executor. Implement EXACTLY", "You are the executor. Implement EXACTLY"),
+    ('Vote "agree" if the implementation satisfies', 'Vote "agree" if the implementation satisfies'),
+):
+    old_lines[find_line(old_lines, old)] = new_lines[find_line(new_lines, new)]
+
+fix_instruction = "Check the available evidence yourself before voting"
+index = find_line(old_lines, "$(jq -r '.fixes[]?")
+old_lines.insert(index + 1, new_lines[find_line(new_lines, fix_instruction)])
+baseline.write_text("".join(old_lines), encoding="utf-8")
+PY
+}
 approve_parallel_handover() {  # 97f4c70 council.sh copy -> 0.14.0 handover order: every note at once, the others start meanwhile
   python3 - "$1" <<'PY'
 import sys
@@ -2090,6 +2142,7 @@ legacy_differential_tests() (
   git -C "$HERE/.." archive 97f4c70 scripts | tar -x -C "$D/base" || exit 1
   approve_opencode_auto "$D/base/scripts/council.sh" || exit 1
   approve_scope_prompts "$D/base/scripts/council.sh" || exit 1
+  approve_member_prompt_changes "$D/base/scripts/council.sh" || exit 1
   approve_parallel_handover "$D/base/scripts/council.sh" || exit 1
   approve_compact_handover "$D/base/scripts/council.sh" || exit 1
   approve_caveman_council "$D/base/scripts/council.sh" || exit 1
@@ -3642,7 +3695,9 @@ HOOK
   snap; check 0 'provenance ok-text: the run completes' '' run start -- start --config "$D/cfg.json" --run-dir "$R"
   check 0 'provenance ok-text: every call stays ok and unclassified, no retry' true q "$T" 'all(e["outcome"]=="ok" and "failure_class" not in e for e in ev("call_end")) and not ev("retry")'
   check 0 'provenance ok-text: both round-1 replies came through the real show_result, one fetch each' '' test "$(wc -l <"$F/result-api.log")" -eq 2
+  check 0 'provenance ok-text: usage comes from the result page for both replies' true q "$T" '[e["ctx_used"] for e in ev("call_end",step="plan",round=1)]==[8,8]'
   check 0 'provenance ok-text: no evidence channel file is left' '' sh -c '! ls "$1"/raw/*.oc-evidence* >/dev/null 2>&1' _ "$R"
+  check 0 'provenance ok-text: no shared page is left' '' sh -c '! ls "$1"/raw/.result-page.* >/dev/null 2>&1' _ "$R"
   rsame ok-text 0 "$D/cfg.json" 'raw/*.md' 4
   fcase tails; echo 'round 1 of' >"$F/bad-tail-once"; echo 'round 2 of' >"$F/empty-once"
   check 0 'unusable replies: the run completes after the retries' '' run start -- start --config "$D/cfg.json" --run-dir "$R"

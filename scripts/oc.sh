@@ -304,7 +304,8 @@ show_result() {  # sid -> available text; 0 only for a succeeded turn without as
   # only when that fetch succeeded and the page is valid, the adapter's own block of that same page (the marker line, the
   # structured assistant errors and a non-succeeded outcome; never reply text) is published to <file>. Output, stderr
   # and status are those of the ordinary pipeline; a channel that cannot be written is simply not published.
-  local page arc rc ev=${OC_RESULT_EVIDENCE-}
+  # COUNCIL_RESULT_PAGE is an optional private file reserved by the caller for a successful turn's page.
+  local page arc rc ev=${OC_RESULT_EVIDENCE-} result_page=${COUNCIL_RESULT_PAGE-}
   if [ -z "$ev" ] || ! page=$(mktemp 2>/dev/null); then
     api GET "/api/session/$1/message?order=desc&limit=40" | jq -rs "$RESULT_TURN$RESULT_TEXT" || return 1
     return 0
@@ -313,6 +314,9 @@ show_result() {  # sid -> available text; 0 only for a succeeded turn without as
   jq -rs "$RESULT_TURN$RESULT_TEXT" <"$page"; rc=$?
   if [ $arc -eq 0 ]; then
     ( umask 077; jq -rs "$RESULT_TURN$RESULT_EVIDENCE" <"$page" >"$ev.tmp" && mv -f "$ev.tmp" "$ev" ) 2>/dev/null
+    if [ $rc -eq 0 ] && [ -n "$result_page" ]; then
+      mv -f "$page" "$result_page" 2>/dev/null || rm -f "$result_page" 2>/dev/null
+    fi
   fi
   rm -f "$page" "$ev.tmp" 2>/dev/null
   [ $arc -eq 0 ] && [ $rc -eq 0 ] || return 1

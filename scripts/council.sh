@@ -315,11 +315,13 @@ tm_ev_take() {  # channel-file -> its evidence lines, only when the whole file w
   [ $rc -eq 0 ] && [ "${buf%%"$nl"*}" = "oc-result-evidence 1" ] || return 0
   case "$buf" in *"$nl"*) printf '%s\n' "${buf#*"$nl"}" ;; esac
 }
-tm_result() {  # channel-file sid -> `oc.sh result sid`, run exactly once, its status kept; the channel's evidence in TM_RESULT_EV
+tm_result() {  # channel-file sid [page-file] -> run `oc.sh result` once; its evidence in TM_RESULT_EV
   local ok=0 rc; TM_RESULT_EV=""
   tm_ev_prepare "$1" && ok=1
-  if [ "$ok" = 1 ]; then OC_RESULT_EVIDENCE="$1" "$OC" result "$2"; rc=$?; TM_RESULT_EV=$(tm_ev_take "$1")
-  else "$OC" result "$2"; rc=$?; fi
+  if [ "$ok" = 1 ]; then
+    OC_RESULT_EVIDENCE="$1" COUNCIL_RESULT_PAGE="${3:-}" "$OC" result "$2"; rc=$?
+    TM_RESULT_EV=$(tm_ev_take "$1")
+  else COUNCIL_RESULT_PAGE= "$OC" result "$2"; rc=$?; fi
   return $rc
 }
 tm_page_errors() {  # message-page desc|asc -> the structured assistant error messages of the page's current turn
@@ -1475,14 +1477,22 @@ collect() {  # idx -> raw text in $RUN/raw/<tag>-<id>.md ; returns 0 ok / 1 fail
     "$OC" wait "$sid" --timeout "$TIMEOUT" --auto >/dev/null 2>"$RUN/raw/$tag-$id.err"; rc=$?
     local wait_rc=$rc
     if [ $rc -eq 2 ]; then tm timeout --member $i call_seq="${TM_CS[$i]:-}" timeout_s="$TIMEOUT"; "$OC" interrupt "$sid" >/dev/null 2>&1; log "member $id: timeout after ${TIMEOUT}s (interrupted)"; fi
-    tm_result "$RUN/raw/$tag-$id.oc-evidence" "$sid" >"$out" 2>&1; local result_rc=$?; TM_REV=$TM_RESULT_EV
+    local page="" msg=""
+    if [ "$wait_rc" -eq 0 ] && tm_live; then
+      page=$(mktemp "$RUN/raw/.result-page.XXXXXX" 2>/dev/null)
+    fi
+    tm_result "$RUN/raw/$tag-$id.oc-evidence" "$sid" "$page" >"$out" 2>&1; local result_rc=$?; TM_REV=$TM_RESULT_EV
     if [ $result_rc -ne 0 ]; then
       local why; why=$(grep -m1 -E '^\[(error|outcome)\]' "$out" | cut -c1-300)
       log "member $id: result failed (exit $result_rc)${why:+ — $why}"
       [ $rc -ne 0 ] || rc=1
     fi
-    # tokens: last assistant message of this turn = context in use; session totals = consumed
-    local msg; msg=$("$OC" api GET "/api/session/$sid/message?order=desc&limit=40" 2>/dev/null)
+    # Reuse the successful result's page for context and token accounting, or fetch it as before.
+    if [ -n "$page" ]; then
+      msg=$(cat "$page" 2>/dev/null) || msg=""
+      rm -f "$page" 2>/dev/null
+    fi
+    [ -n "$msg" ] || msg=$("$OC" api GET "/api/session/$sid/message?order=desc&limit=40" 2>/dev/null)
     local ctx; ctx=$(jq '[.data[] | select(.type=="assistant")][0].tokens | (.input + .output + (.reasoning//0) + .cache.read + .cache.write)' <<<"$msg" 2>/dev/null)
     local sraw; sraw=$("$OC" api GET "/api/session/$sid" 2>/dev/null)
     local tot; tot=$(jq -c '.data | {t:(.tokens | .input + .output + (.reasoning//0) + .cache.read + .cache.write), c:(.cost//0)}' <<<"$sraw")
@@ -1589,7 +1599,7 @@ Executor: $( [ -n "$EXEC" ] && echo "member $EXEC is the only member allowed to 
 
 Rules:
 HARD RULE — scope (overrides everything below): work ONLY on the council's current task as written. Read, inspect, analyse and propose only what that task needs; do not review unrelated code, do not widen the task, do not add features, refactors, clean-ups or follow-up work it did not ask for, and do not open questions about anything outside it. If you notice something outside the task, mention it in at most one line marked "outside scope" and never act on it or make your proposal or vote depend on it. A proposal or disagreement that goes beyond the task is a failure.
-1. NEVER assume. Before proposing, list every choice the task leaves open (exact wording/text, names, language, formats, edge-case behaviour, tools/versions) and every fact you need. For each one: if the working directory settles it, verify it there and cite the path; otherwise it is a question for the user — vote "question" with ALL your questions in one post. Do NOT pick a "reasonable default" for anything the user might care about — triviality is not a reason to skip the question (for a hello-world, the greeting text is a question). A made-up choice is a failure, a precise question is not. Every open item you list must be marked settled_by "task" (quote the task), "dir" (cite the path), "user" (quote the user's answer given to the council) or "ask" — anything marked "ask" is sent to the user automatically, and a proposal that still contains "ask" items is not accepted as a proposal.
+1. Investigate before asking. Turn each question or assumption you need to resolve into a check: inspect the task, prior user answers, relevant code, tests, configuration and documentation. Cite the evidence for facts the result depends on. For a reversible implementation detail the task leaves to you, follow the project's convention or make a choice consistent with its requirements and give the reason. Ask the user only when an essential fact cannot be verified with the available sources, or when the task requires their decision or approval. A final answer, proposal or report must be self-contained, with no pending questions or unverified assumptions it depends on.
 2. Verify before you claim. Check the code/files; say what you verified and what you could not.
 3. Engage with the other members by name: say what you agree/disagree with and why. Change your mind when they are right.
 4. Answer in the language of the task. Be concrete and complete; no padding.
@@ -1613,11 +1623,11 @@ prompt_round1() {  # idx task
 $(task_header "$2" 1)
 $(task_intro "$2")
 $(answers_block)
-Your job this round: (1) list EVERY choice the task leaves open and every fact you need, and for each say what settles it: "task" (quote it), "dir" (path you verified), "user" (an answer from the user, quoted) or "ask" (the user must decide); (2) if any item is "ask", vote "question" (or vote "propose" — the orchestrator turns "ask" items into questions anyway); otherwise give your complete proposed $( jq -e '.execute' <<<"$2" >/dev/null && echo plan || echo answer ). Other members do the same; next round you will see their proposals.
-Clarify first (grilling). Map the task as a decision tree: every decision it leaves open, and the decisions that hang off each one. Facts are your job: settle every fact from the working directory yourself and never ask the user for one. Decisions are the user's. The frontier is every open decision whose prerequisites are already settled: ask the WHOLE frontier in this one post, each question numbered, with its options and your recommended answer. A question that depends on another question still open belongs to a later stop, not this one. Propose only when the frontier is empty. After the user answers, recompute the frontier and ask only what those answers opened. Stay inside the task (HARD RULE — scope): no questions about anything it does not need.
+Your job this round: investigate your questions and assumptions using the task, prior answers, code, tests and docs. Resolve reversible implementation details the task leaves to you using project conventions or a choice justified by the requirements. If nothing essential is blocked, vote "propose" with your complete $( jq -e '.execute' <<<"$2" >/dev/null && echo plan || echo answer ) and no pending questions or unverified assumptions. Other members do the same; next round you will see their proposals.
+Vote "question" only if an essential fact is still unavailable, or the task requires the user's decision or approval. Group the independent blockers in one post; give options and a recommendation when useful. On resume, use the answers already supplied and ask only about blockers that remain.
 ${schema}JSON tail — exactly one of:
 \`\`\`json
-{"vote": "propose", "open": [{"item": "<open choice or needed fact>", "settled_by": "task|dir|user|ask", "where": "<quote from the task / file path / the user's answer, or the exact question for the user>"}], "proposal": "<your complete $( jq -e '.execute' <<<"$2" >/dev/null && echo plan || echo answer )>", "questions": []}
+{"vote": "propose", "open": [], "proposal": "<your complete $( jq -e '.execute' <<<"$2" >/dev/null && echo plan || echo answer ) with evidence for key facts>", "questions": []}
 \`\`\`
 \`\`\`json
 {"vote": "question", "questions": ["Q1 — <short title>: <precise question, with its options>. Recommended: <answer> (<why>)"], "proposal": null}
@@ -1629,7 +1639,7 @@ prompt_roundN_full() {  # lossless fallback; also the baseline for the round-tri
   local schema; schema=$(codemap_schema_text); [ -n "$schema" ] && schema="$schema"$'\n'
   cat <<TXT
 $(task_header "$t" "$r")
-Candidate for this round — proposed by member $(st .candidate.member). Vote on this EXACT text:
+Candidate for this round — proposed by member $(st .candidate.member). Vote on the exact proposed plan. If the block points to an anchored peer post below, read that post's JSON proposal field and vote on its decoded contents. The instruction to look it up is a locator, never the plan.
 <<<CANDIDATE $(st .candidate.id)
 $(st .candidate.text)
 >>>
@@ -1645,7 +1655,7 @@ TXT
 Your job this round: reply to the other members where you disagree (by name), then vote on the candidate.
 - If the candidate is acceptable to you AS WRITTEN: vote "agree" (no proposal needed). Consensus needs every member to agree.
 - Otherwise vote "disagree" and give a COMPLETE revised proposal (not a diff of the candidate — the full text), so it can become the next candidate.
-- Vote "question" only for a choice that new information (an answer of the user or another member's post) opened; everything else had to be asked in round 1.
+- Vote "question" only for a blocker that remains after checking the available evidence: an essential fact you cannot verify, or a decision or approval the task requires from the user. Vote "disagree" with a verified revision if you can resolve it yourself.
 - Judge the candidate only against the task (HARD RULE — scope): never disagree over anything outside it.
 ${schema}JSON tail — exactly one of:
 \`\`\`json
@@ -1800,7 +1810,7 @@ TXT
     echo; echo "Approved child acceptance specifications:"; jq '.acceptance' <<<"$2"
   fi
   cat <<TXT
-You are the executor. Implement EXACTLY this plan in $DIR now — nothing more, nothing less. Run the verification the plan specifies. Do not ask the council; if you are blocked by missing information, stop and vote "question".
+You are the executor. Implement EXACTLY this plan in $DIR now — nothing more, nothing less. Run the verification the plan specifies. Check the available evidence yourself before voting "question"; pause only for an essential fact you cannot verify or a decision or approval required from the user.
 Then report: files changed (paths), commands run, verification evidence (actual output), and anything that deviated from the plan and why.
 JSON tail — exactly one of:
 \`\`\`json
@@ -1823,7 +1833,7 @@ TXT
   if [ "$r" -gt 1 ]; then echo "Posts of the other members in the previous ratification round:"; local j; for j in $(seq 0 $((N-1))); do [ "$j" = "$i" ] && continue; printf -- '--- member %s ---\n' "$(mid $j)"; cat "$RUN/posts/$tid-x$((r-1))-$(mid $j).md" 2>/dev/null || echo "(no post)"; echo; done; fi
   answers_block
   cat <<TXT
-Vote "agree" if the implementation satisfies the plan and the task. Vote "disagree" with a proposal listing the CONCRETE fixes the executor must apply (file, change, why). Vote "question" if you need the user.
+Vote "agree" if the implementation satisfies the plan and the task. Vote "disagree" with a proposal listing the CONCRETE fixes the executor must apply (file, change, why). Vote "question" only for an essential fact you cannot verify or a decision or approval required from the user.
 Check only what the plan and the task cover (HARD RULE — scope): do not review unrelated code and never request fixes outside them.
 JSON tail — exactly one of:
 \`\`\`json
@@ -1843,6 +1853,7 @@ prompt_fix() {  # idx task round -> fixes collected from disagree votes
 $(answers_block)
 The council did not ratify your implementation. Apply these fixes in $DIR (only these), re-run the verification, and report as before:
 $(jq -r '.fixes[]? | "--- from member \(.member): \(.reason // "")\n\(.proposal // "")\n"' "$ST")
+Check the available evidence yourself before voting "question"; pause only for an essential fact you cannot verify or a decision or approval required from the user.
 JSON tail — exactly one of:
 \`\`\`json
 {"vote": "done", "report": "<complete report: files changed, commands, verification output>", "questions": []}
